@@ -256,6 +256,20 @@ def test_preview_images():
             folder_paths.set_temp_directory(old)
 
 
+def test_rmsnorm_keeps_input_dtype():
+    blocks = upstream.submodule("blocks")
+    check("RMSNorm dtype fix is installed", getattr(blocks.RMSNorm, "_bat_dtype_fix", False))
+    norm = blocks.RMSNorm(8)
+    x = torch.randn(2, 3, 8)
+    check("RMSNorm fp32 in -> fp32 out", norm(x).dtype == torch.float32)
+    check("RMSNorm bf16 in -> bf16 out", norm(x.bfloat16()).dtype == torch.bfloat16)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        q = torch.nn.Linear(8, 8)(x)
+        check("RMSNorm keeps bf16 under autocast", norm(q).dtype == q.dtype)
+    upstream._fix_rmsnorm_dtype(upstream.load_package())          # idempotent
+    check("RMSNorm still bf16 after a second patch call", norm(x.bfloat16()).dtype == torch.bfloat16)
+
+
 def test_hint_validation():
     imgs = torch.zeros(5, 64, 64, 3)
     try:
