@@ -176,6 +176,33 @@ def isolated_build_env():
         sys.modules.update(foreign)
 
 
+def _fix_rmsnorm_dtype(corridorkey):
+    """Keep upstream's ``RMSNorm`` output in its input dtype.
+
+    Upstream's ``RMSNorm`` casts its weight to the input dtype so that, under
+    bf16 autocast, q/k stay bf16. Newer torch (seen on 2.14 and 2.15) runs
+    ``F.rms_norm`` in float32 under autocast instead, so q/k come out float32
+    while ``F.scaled_dot_product_attention`` still returns bf16, and
+    ``_sdpa_with_region_groups`` then fails in ``index_copy_()`` on every
+    shifted-window block. Casting the result back to the input dtype restores
+    what older torch returned; outside autocast, and on torch versions that
+    already return the input dtype, it changes nothing.
+
+    The downloaded files are checked against the manifest, so this is patched
+    at import time rather than in ``blocks.py``.
+    """
+    blocks = importlib.import_module(corridorkey.__name__ + ".blocks")
+    if getattr(blocks.RMSNorm, "_bat_dtype_fix", False):
+        return
+    original = blocks.RMSNorm.forward
+
+    def forward(self, x):
+        return original(self, x).to(x.dtype)
+
+    blocks.RMSNorm.forward = forward
+    blocks.RMSNorm._bat_dtype_fix = True
+
+
 def load_package(allow_download=True):
     """Import and return the upstream ``corridorkey`` package (private name)."""
     full = _PKG + ".corridorkey"
@@ -188,7 +215,9 @@ def load_package(allow_download=True):
         pkg.__path__ = [root]
         pkg.__file__ = os.path.join(root, "__init__.py")
         sys.modules[_PKG] = pkg
-    return importlib.import_module(full)
+    corridorkey = importlib.import_module(full)
+    _fix_rmsnorm_dtype(corridorkey)
+    return corridorkey
 
 
 def submodule(name, allow_download=True):
